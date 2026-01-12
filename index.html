@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Mic Playback & Visualizer</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        .container {
+            text-align: center;
+            background: #2d2d2d;
+            padding: 2rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            max-width: 500px;
+            width: 90%;
+        }
+
+        h1 { margin-bottom: 0.5rem; }
+        
+        .warning {
+            color: #ffcc00;
+            font-size: 0.9rem;
+            margin-bottom: 1.5rem;
+            background: rgba(255, 204, 0, 0.1);
+            padding: 10px;
+            border-radius: 6px;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100px;
+            background-color: #000;
+            border-radius: 8px;
+            margin-bottom: 1.5rem;
+            border: 1px solid #444;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-bottom: 1rem;
+        }
+
+        button {
+            padding: 10px 20px;
+            font-size: 1rem;
+            cursor: pointer;
+            border: none;
+            border-radius: 6px;
+            transition: background 0.2s;
+            font-weight: bold;
+        }
+
+        #btn-start { background-color: #28a745; color: white; }
+        #btn-start:hover { background-color: #218838; }
+        #btn-start:disabled { background-color: #444; cursor: not-allowed; opacity: 0.6; }
+
+        #btn-stop { background-color: #dc3545; color: white; }
+        #btn-stop:hover { background-color: #c82333; }
+        #btn-stop:disabled { background-color: #444; cursor: not-allowed; opacity: 0.6; }
+
+        .volume-control {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+        }
+
+        input[type=range] { cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Mic Monitor</h1>
+        <div class="warning">⚠️ Use headphones to avoid loud audio feedback!</div>
+
+        <canvas id="visualizer"></canvas>
+
+        <div class="controls">
+            <button id="btn-start">Start Listening</button>
+            <button id="btn-stop" disabled>Stop</button>
+        </div>
+
+        <div class="volume-control">
+            <label for="volume">Output Volume:</label>
+            <input type="range" id="volume" min="0" max="2" step="0.01" value="1">
+        </div>
+    </div>
+
+    <script>
+        let audioContext;
+        let mediaStream;
+        let source;
+        let gainNode;
+        let analyser;
+        let animationId;
+
+        const btnStart = document.getElementById('btn-start');
+        const btnStop = document.getElementById('btn-stop');
+        const volumeSlider = document.getElementById('volume');
+        const canvas = document.getElementById('visualizer');
+        const canvasCtx = canvas.getContext('2d');
+
+        // Set canvas resolution
+        canvas.width = canvas.offsetWidth;
+        canvas.height = canvas.offsetHeight;
+
+        btnStart.addEventListener('click', async () => {
+            try {
+                // 1. Create Audio Context
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+                // 2. Request Microphone Access
+                mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+                // 3. Create Source from Stream
+                source = audioContext.createMediaStreamSource(mediaStream);
+
+                // 4. Create Gain Node (Volume)
+                gainNode = audioContext.createGain();
+                gainNode.gain.value = volumeSlider.value;
+
+                // 5. Create Analyser (Visuals)
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256; // Controls bar density
+
+                // 6. Connect the Graph: Source -> Analyser -> Gain -> Speakers
+                source.connect(analyser);
+                analyser.connect(gainNode);
+                gainNode.connect(audioContext.destination);
+
+                // Update UI
+                btnStart.disabled = true;
+                btnStop.disabled = false;
+
+                // Start Visualizer
+                drawVisualizer();
+
+            } catch (err) {
+                console.error('Error accessing microphone:', err);
+                alert('Could not access microphone. Please ensure you have granted permission.');
+            }
+        });
+
+        btnStop.addEventListener('click', () => {
+            if (mediaStream) {
+                // Stop all tracks to release the microphone
+                mediaStream.getTracks().forEach(track => track.stop());
+            }
+            if (audioContext) {
+                audioContext.close();
+            }
+            cancelAnimationFrame(animationId);
+            
+            // Reset Canvas
+            canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Update UI
+            btnStart.disabled = false;
+            btnStop.disabled = true;
+        });
+
+        volumeSlider.addEventListener('input', (e) => {
+            if (gainNode) {
+                gainNode.gain.value = e.target.value;
+            }
+        });
+
+        function drawVisualizer() {
+            animationId = requestAnimationFrame(drawVisualizer);
+
+            const bufferLength = analyser.frequencyBinCount;
+            const dataArray = new Uint8Array(bufferLength);
+
+            analyser.getByteFrequencyData(dataArray);
+
+            canvasCtx.fillStyle = '#000';
+            canvasCtx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const barWidth = (canvas.width / bufferLength) * 2.5;
+            let barHeight;
+            let x = 0;
+
+            for (let i = 0; i < bufferLength; i++) {
+                barHeight = dataArray[i] / 2; // Scale down to fit
+
+                // Create a gradient or color based on volume
+                canvasCtx.fillStyle = `rgb(${barHeight + 100}, 50, 50)`;
+                canvasCtx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+
+                x += barWidth + 1;
+            }
+        }
+        
+        // Handle window resize for canvas
+        window.addEventListener('resize', () => {
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+        });
+    </script>
+</body>
+</html>
